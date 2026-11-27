@@ -1,77 +1,84 @@
 // news-image-20261127 — "The World in One Day — Friday 27 November 2026".
 //
-// The entry is the pre-drawn image entry.png sitting next to this file.
-// Running this program drops a byte-for-byte copy of it at
-// $MAKEFUN_OUTPUT_DIR/entry.png (or /output/entry.png when that variable
-// is not set).
+// The entry is the pre-drawn picture entry.png that ships next to this
+// file. When this program runs it leaves an exact duplicate of that
+// picture at $MAKEFUN_OUTPUT_DIR/entry.png (falling back to
+// /output/entry.png when the variable is not set).
 //
-// Node 22, standard library only. The run is deterministic: the image is
-// copied, never re-rendered, so every run writes the same bytes.
+// Plain Node 22 with the standard library only. Nothing is re-rendered:
+// the picture is copied as bytes, so every run produces identical output.
 //
-// The output directory is handled the way the grader needs it: the folder
-// itself is never removed — the grader runs as a non-root user on a
-// read-only repo, where deleting /output fails with EACCES — only the
-// files inside it are cleared, and the folder is created when missing.
+// How the output folder is treated matters for the grader. It runs this
+// program as a non-root user against a read-only repository, and deleting
+// /output itself fails there with EACCES. So this program never removes
+// the folder — it creates it when absent and only empties what is inside.
 
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const IMAGE_NAME = 'entry.png';
-// The gate tells PNG from JPEG by magic bytes, so an image that lost its
-// header is not a whole image any more; refuse it instead of shipping it.
-const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-const ONE_MIB = 1024 * 1024;
+const SRC = 'entry.png';
+const LIMIT = 1024 * 1024;
+// The gate decides PNG versus JPEG from the first bytes, so a picture
+// whose header is gone is no longer a whole picture: refuse it rather
+// than handing the gate a broken file.
+const MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
-function fail(reason: string): never {
-  console.error(`news-image-20261127: ${reason}`);
+function abort(msg: string): never {
+  console.error(`news-image-20261127: ${msg}`);
   process.exit(1);
 }
 
-function clearContents(dir: string): void {
-  for (const entry of readdirSync(dir)) {
-    rmSync(join(dir, entry), { recursive: true, force: true });
+function hashOf(bytes: Buffer): string {
+  return createHash('sha256').update(bytes).digest('hex');
+}
+
+function loadPicture(): Buffer {
+  const srcPath = join(dirname(fileURLToPath(import.meta.url)), SRC);
+  if (!existsSync(srcPath)) {
+    abort(`picture missing: ${srcPath}`);
+  }
+  const bytes = readFileSync(srcPath);
+  if (bytes.length > LIMIT) {
+    abort(`picture is ${bytes.length} bytes, above the 1 MiB limit`);
+  }
+  if (bytes.length < MAGIC.length || !bytes.subarray(0, MAGIC.length).equals(MAGIC)) {
+    abort('picture is not a PNG (header does not match)');
+  }
+  return bytes;
+}
+
+function clearDirContents(dir: string): void {
+  for (const name of readdirSync(dir)) {
+    rmSync(join(dir, name), { recursive: true, force: true });
   }
 }
 
-function readImage(): Buffer {
-  const imagePath = join(dirname(fileURLToPath(import.meta.url)), IMAGE_NAME);
-  if (!existsSync(imagePath)) {
-    fail(`source image not found: ${imagePath}`);
-  }
-  const image = readFileSync(imagePath);
-  if (image.length > ONE_MIB) {
-    fail(`source image is ${image.length} bytes, over the 1 MiB limit`);
-  }
-  if (image.length < PNG_MAGIC.length || !image.subarray(0, PNG_MAGIC.length).equals(PNG_MAGIC)) {
-    fail('source image is not a PNG (bad magic bytes)');
-  }
-  return image;
-}
-
-function main(): void {
-  const image = readImage();
-
+function run(): void {
+  const bytes = loadPicture();
   const outDir = resolve(process.env.MAKEFUN_OUTPUT_DIR ?? '/output');
+  // If something left a plain file where the folder should be, mkdirSync
+  // would die with a bare stack trace; say plainly what is wrong instead.
+  if (existsSync(outDir) && !statSync(outDir).isDirectory()) {
+    abort(`output path ${outDir} exists and is not a directory`);
+  }
   mkdirSync(outDir, { recursive: true });
-  clearContents(outDir);
+  clearDirContents(outDir);
 
-  const destPath = join(outDir, IMAGE_NAME);
-  writeFileSync(destPath, image);
+  const outPath = join(outDir, SRC);
+  writeFileSync(outPath, bytes);
 
-  const writtenBytes = statSync(destPath).size;
-  if (writtenBytes !== image.length) {
-    fail(`wrote ${writtenBytes} bytes, expected ${image.length}`);
+  // Counting bytes is not enough: a short or scrambled write can still
+  // have the right size. Compare the hash of what landed with the source.
+  if (statSync(outPath).size !== bytes.length) {
+    abort(`wrote ${statSync(outPath).size} bytes, expected ${bytes.length}`);
   }
-  // A size check alone would miss a truncated or garbled write, so verify
-  // the bytes that landed, not just their count.
-  const sourceHash = createHash('sha256').update(image).digest('hex');
-  const writtenHash = createHash('sha256').update(readFileSync(destPath)).digest('hex');
-  if (writtenHash !== sourceHash) {
-    fail(`written file hash ${writtenHash} does not match source ${sourceHash}`);
+  const landed = hashOf(readFileSync(outPath));
+  if (landed !== hashOf(bytes)) {
+    abort(`written hash ${landed} does not match the source picture`);
   }
-  console.log(`wrote ${destPath} (${writtenBytes} bytes, sha256 ${writtenHash})`);
+  console.log(`wrote ${outPath} (${bytes.length} bytes, sha256 ${landed})`);
 }
 
-main();
+run();
